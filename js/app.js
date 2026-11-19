@@ -3,6 +3,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     cargarYRenderizarPosts();
 
+    // Indicador visual de conexión (En línea / Sin conexión)
+    actualizarEstadoConexion();
+    window.addEventListener('online', actualizarEstadoConexion);
+    window.addEventListener('offline', actualizarEstadoConexion);
+
     feed?.addEventListener('click', event => {
         if (!(event.target instanceof Element)) return;
         const button = event.target.closest('[data-delete-post]');
@@ -43,7 +48,7 @@ async function cargarYRenderizarPosts() {
         }
 
         postsGuardados
-            .sort((a, b) => String(b.id).localeCompare(String(a.id)))
+            .sort((a, b) => Number(b.id) - Number(a.id)) // más recientes primero
             .forEach(post => {
                 const tarjeta = document.createElement('article');
                 tarjeta.className = 'bg-white p-4 rounded-lg shadow mb-4 flex justify-between items-start';
@@ -86,6 +91,18 @@ async function cargarYRenderizarPosts() {
     }
 }
 
+function actualizarEstadoConexion() {
+    const estado = document.getElementById('estado-conexion');
+    if (!estado) return;
+    if (navigator.onLine) {
+        estado.className = 'text-xs font-semibold text-green-600';
+        estado.innerHTML = '<i class="fa-solid fa-wifi"></i> En línea';
+    } else {
+        estado.className = 'text-xs font-semibold text-red-600';
+        estado.innerHTML = '<i class="fa-solid fa-plane"></i> Sin conexión (guardando en IndexedDB)';
+    }
+}
+
 async function borrarPostHandler(id) {
     try {
         await eliminarPost(id);
@@ -104,7 +121,7 @@ document.getElementById('form-post')?.addEventListener('submit', async (e) => {
 
     const nuevoPost = {
         id: Date.now().toString(),
-        autor: 'Estudiante PWA',
+        autor: 'Carlos Sosa',
         contenido: contenido,
         fecha: new Date().toLocaleTimeString()
     };
