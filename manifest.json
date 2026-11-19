@@ -4,7 +4,7 @@
   "description": "La red social exclusiva para desarrolladores de la clase.",
   "start_url": "/index.html",
   "display": "standalone",
-  "background_color": "#f3f4f6",
+  "background_color": "#1e40af",
   "theme_color": "#2563eb",
   "orientation": "portrait",
   "icons": [

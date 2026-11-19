@@ -4,15 +4,11 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>DevConnect - Red Social</title>
-    <!-- Usamos Tailwind CSS por CDN para prototipar rapidísimo el App Shell -->
     <script src="https://cdn.tailwindcss.com"></script>
-    <!-- Iconos de FontAwesome -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="css/style.css">
     <link rel="manifest" href="manifest.json">
-<!-- Pinta la barra del navegador del mismo color que el theme_color del JSON -->
     <meta name="theme-color" content="#2563eb"> 
-<!-- Etiqueta especial para asegurar compatibilidad de iconos en dispositivos iOS (Apple) -->
     <link rel="apple-touch-icon" href="images/icon-192x192.png"> 
 </head>
 <body class="bg-gray-100 h-screen flex flex-col font-sans">
@@ -27,11 +23,6 @@
 
     <!-- Área Principal de Contenido (Scrollable) -->
     <main class="flex-1 overflow-y-auto p-4 pb-20" id="feed" aria-label="Publicaciones recientes"></main>
-
-    <!-- Botón Flotante para nueva publicación (FAB) -->
-    <button class="fixed bottom-20 right-4 bg-blue-600 text-white w-14 h-14 rounded-full shadow-lg text-2xl flex items-center justify-center hover:bg-blue-700 transition">
-        <i class="fa-solid fa-pen"></i>
-    </button>
 
     <!-- Barra de Navegación Inferior (Bottom Navigation) -->
     <nav class="bg-white border-t border-gray-200 fixed bottom-0 w-full flex justify-around p-3 text-gray-500 pb-safe">
@@ -53,6 +44,8 @@
         </a>
     </nav>
 
+    <script src="https://cdn.jsdelivr.net/npm/idb@7/build/umd.js"></script>
+    <script src="js/db.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>
