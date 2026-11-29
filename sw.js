@@ -1,13 +1,14 @@
 // sw.js - Service Worker con Cache API
 
 // 1. Definimos el nombre y la versión de la caché estática
-const CACHE_NAME = 'devconnect-shell-v6';
+const CACHE_NAME = 'devconnect-shell-v9';
 
 // 2. Listamos todos los recursos estáticos esenciales que forman el App Shell
 const LOCAL_ASSETS = [
     '/',
     '/index.html',
     '/css/style.css',
+    '/js/firebase-config.js',
     '/js/db.js',
     '/js/app.js',
     '/manifest.json',
@@ -16,8 +17,9 @@ const LOCAL_ASSETS = [
 ];
 
 const EXTERNAL_ASSETS = [
+    'https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js',
+    'https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js',
     'https://cdn.jsdelivr.net/npm/idb@7/build/umd.js',
-    'https://cdn.tailwindcss.com',
     'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css'
 ];
 
@@ -66,6 +68,12 @@ self.addEventListener('fetch', event => {
         return;
     }
 
+    // Las conexiones en tiempo real de Firestore no se cachean: las maneja el SDK
+    const url = new URL(event.request.url);
+    if (url.hostname.endsWith('googleapis.com') || url.hostname === 'www.google.com') {
+        return;
+    }
+
     event.respondWith((async () => {
         const cache = await caches.open(CACHE_NAME);
         const cachedResponse = await cache.match(event.request);
@@ -75,7 +83,16 @@ self.addEventListener('fetch', event => {
             return cachedResponse;
         }
 
-        const networkResponse = await fetch(event.request);
+        let networkResponse;
+        try {
+            networkResponse = await fetch(event.request);
+        } catch (err) {
+            // Sin conexión y sin copia en caché
+            if (event.request.mode === 'navigate') {
+                return (await cache.match('/index.html')) || Response.error();
+            }
+            return Response.error();
+        }
         if (networkResponse.ok || networkResponse.type === 'opaque') {
             try {
                 await cache.put(event.request, networkResponse.clone());
@@ -90,6 +107,9 @@ self.addEventListener('fetch', event => {
 
 // Importamos la librería idb dentro del Service Worker usando importScripts
 importScripts('https://cdn.jsdelivr.net/npm/idb@7/build/umd.js');
+
+// Endpoint REST de la colección "posts" en Firestore
+const FIRESTORE_URL = 'https://firestore.googleapis.com/v1/projects/devconnect-pwa-9e7cc/databases/(default)/documents/posts';
 
 self.addEventListener('sync', event => {
     console.log('[SW] Evento Sync disparado:', event.tag);
@@ -110,15 +130,26 @@ async function enviarPostsEncolados() {
 
         for (const post of postsPendientes) {
             try {
-                // Simulamos la llamada HTTP hacia el servidor (ej. mockapi, firebase o backend propio)
                 console.log('[SW] Sincronizando con el servidor ->', post.contenido);
-                
-                // En un entorno real se haría:
-                // await fetch('[suspicious link removed]', {
-                //     method: 'POST',
-                //     body: JSON.stringify(post),
-                //     headers: { 'Content-Type': 'application/json' }
-                // });
+
+                // Enviamos el post a Firestore mediante su API REST
+                // (usamos el id local como id del documento para no duplicarlo)
+                const respuesta = await fetch(`${FIRESTORE_URL}?documentId=${encodeURIComponent(post.id)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        fields: {
+                            autor: { stringValue: post.autor },
+                            contenido: { stringValue: post.contenido },
+                            fecha: { timestampValue: new Date().toISOString() }
+                        }
+                    })
+                });
+
+                // 409 = el documento ya existía en Firestore (ya estaba sincronizado)
+                if (!respuesta.ok && respuesta.status !== 409) {
+                    throw new Error(`Firestore respondió ${respuesta.status}`);
+                }
 
                 // Una vez confirmado el envío al servidor, lo eliminamos de la cola
                 const tx = db.transaction('sync-posts', 'readwrite');
