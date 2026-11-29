@@ -85,3 +85,11 @@ async function borrarPostSincronizacion(id) {
     await tx.objectStore(SYNC_STORE_NAME).delete(id);
     await tx.done;
 }
+
+// Vacía el feed local para reemplazarlo con los datos frescos de Firestore
+async function limpiarPostsLocales() {
+    const db = await dbPromise;
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    await tx.objectStore(STORE_NAME).clear();
+    await tx.done;
+}
