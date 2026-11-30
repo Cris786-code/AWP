@@ -91,8 +91,11 @@ function cerrarModal() {
 }
 
 // ─────────────────────────────────────────────
-// PUBLICAR: Firestore si hay red, cola + Background Sync si no
+// PUBLICAR: estrategia Offline-First con carrera de promesas (Promise.race)
 // ─────────────────────────────────────────────
+const TAG_SYNC = 'sync-firebase-posts';
+const TIMEOUT_RED_MS = 3000;
+
 async function publicarMensaje(e) {
     e.preventDefault();
 
@@ -102,58 +105,73 @@ async function publicarMensaje(e) {
 
     try { localStorage.setItem('devconnect-autor', autor); } catch (_) { /* sin localStorage */ }
 
+    const btnGuardar = document.getElementById('btn-guardar-firestore');
+    btnGuardar.disabled = true;
+    btnGuardar.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Publicando...';
+
     const ahora = new Date();
     const nuevoPost = {
         id: ahora.getTime().toString(),
         autor: autor,
         contenido: contenido,
         fecha: ahora.toLocaleString(),
+        fechaISO: ahora.toISOString(),
         orden: ahora.getTime()
     };
 
-    // Limpiamos el mensaje (el autor se conserva) y cerramos el modal
-    document.getElementById('input-mensaje').value = '';
-    cerrarModal();
+    try {
+        // 1. Guardamos SIEMPRE primero en IndexedDB ('posts' y 'sync-posts')
+        await guardarPost(nuevoPost);
+        await guardarPostSincronizacion(nuevoPost);
+        console.log('[App] Post guardado en IndexedDB y en la cola sync-posts:', nuevoPost.id);
+        await cargarDesdeIndexedDB();
 
-    // 1. Con conexión: publicación directa hacia Firestore.
-    //    El listener onSnapshot pintará la tarjeta automáticamente.
-    if (navigator.onLine && firestoreDisponible()) {
-        try {
-            await guardarPostEnFirebase(nuevoPost);
-            return;
-        } catch (error) {
-            console.error('[Firestore] No se pudo guardar el post en la nube:', error);
+        // Limpiamos el mensaje (el autor se conserva) y cerramos el modal
+        document.getElementById('input-mensaje').value = '';
+        cerrarModal();
+
+        // 2. Intentamos subir a Firestore con un límite de 3 segundos
+        if (!navigator.onLine || !firestoreDisponible()) {
+            throw new Error('Navegador en modo offline');
         }
-    }
 
-    // 2. Sin conexión (o si falló el envío): guardamos local + cola de sincronización
-    await guardarPost(nuevoPost);
-    await cargarDesdeIndexedDB();
-    await encolarParaSincronizar(nuevoPost);
+        const envioFirestore = guardarPostEnFirebase(nuevoPost);
+        const timeoutRed = new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('Timeout de red: sin acceso real a internet')), TIMEOUT_RED_MS)
+        );
+        await Promise.race([envioFirestore, timeoutRed]);
+
+        // Si se completó dentro de los 3 s, ya está en la nube: lo quitamos de la cola
+        await borrarPostSincronizacion(nuevoPost.id);
+        console.log('[App] Publicado online con éxito.');
+    } catch (error) {
+        // 3. Sin conexión real: el post se queda en la cola y lo enviará el Service Worker
+        console.warn('[App] Sin conexión real. Dejando en cola sync-posts:', error.message);
+        await registrarBackgroundSync();
+    } finally {
+        btnGuardar.disabled = false;
+        btnGuardar.innerHTML = '<i class="fa-solid fa-paper-plane mr-2"></i> Publicar Mensaje';
+    }
 }
 
+// Usamos el id local como id del documento: si el Service Worker también
+// lo envía, Firestore no lo duplica.
 async function guardarPostEnFirebase(post) {
-    const docRef = await dbFirestore.collection('posts').add({
+    await dbFirestore.collection('posts').doc(String(post.id)).set({
         autor: post.autor,
         contenido: post.contenido,
         fecha: firebase.firestore.FieldValue.serverTimestamp()
     });
-    console.log('[Firestore] Documento guardado con ID:', docRef.id);
-    return docRef.id;
+    console.log('[Firestore] Documento guardado con ID:', post.id);
+    return post.id;
 }
 
-async function encolarParaSincronizar(post) {
-    // Guardamos en la cola temporal de IndexedDB (sync-posts)
-    await guardarPostSincronizacion(post);
-    console.log('[App] Post guardado en la cola sync-posts:', post.id);
-
-    // Verificamos soporte de Background Sync y Service Worker
+async function registrarBackgroundSync() {
     if (tieneBackgroundSync()) {
         try {
             const registration = await navigator.serviceWorker.ready;
-            // Registramos la etiqueta de sincronización
-            await registration.sync.register('sync-nuevos-posts');
-            console.log('[App] Tarea de Background Sync registrada con éxito.');
+            await registration.sync.register(TAG_SYNC);
+            console.log('[App] Background Sync registrado:', TAG_SYNC);
         } catch (error) {
             console.warn('[App] Error al registrar Sync, se sincronizará al volver la red:', error);
         }
@@ -237,7 +255,7 @@ function renderizarFeed(posts) {
     if (posts.length === 0) {
         const vacio = document.createElement('p');
         vacio.className = 'text-center text-gray-500 py-8';
-        vacio.textContent = 'Aún no hay publicaciones. ¡Toca el lápiz para escribir la primera!';
+        vacio.textContent = 'Aún no hay publicaciones. ¡Toca el botón + para escribir la primera!';
         feed.append(vacio);
         return;
     }
@@ -265,7 +283,7 @@ function renderizarFeed(posts) {
         if (!post.remoto) {
             const pendiente = document.createElement('span');
             pendiente.className = 'text-[10px] font-semibold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full';
-            pendiente.innerHTML = '<i class="fa-solid fa-clock" aria-hidden="true"></i> Pendiente de sincronizar';
+            pendiente.innerHTML = '<i class="fa-solid fa-clock" aria-hidden="true"></i> Pendiente de red';
             encabezado.append(pendiente);
         }
 
@@ -338,8 +356,8 @@ async function sincronizarAhora() {
     if (tieneBackgroundSync()) {
         try {
             const registration = await navigator.serviceWorker.ready;
-            await registration.sync.register('sync-nuevos-posts');
-            console.log('[App] Sincronización manual solicitada.');
+            await registration.sync.register(TAG_SYNC);
+            console.log('[App] Sincronización manual solicitada:', TAG_SYNC);
             return;
         } catch (error) {
             console.warn('[App] No se pudo registrar el sync manual:', error);
