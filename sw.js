@@ -1,7 +1,7 @@
 // sw.js - Service Worker con Cache API
 
 // 1. Definimos el nombre y la versión de la caché estática
-const CACHE_NAME = 'devconnect-shell-v11';
+const CACHE_NAME = 'devconnect-shell-v12';
 
 // 2. Listamos todos los recursos estáticos esenciales que forman el App Shell
 const LOCAL_ASSETS = [
@@ -126,7 +126,8 @@ self.addEventListener('sync', event => {
 
 async function sincronizarPostsConFirestore() {
     try {
-        const db = await idb.openDB('devconnect-db', 2);
+        // Sin número de versión: abre la versión actual (v3) sin modificarla
+        const db = await idb.openDB('devconnect-db');
         const postsPendientes = await db.getAll('sync-posts');
 
         if (postsPendientes.length === 0) {

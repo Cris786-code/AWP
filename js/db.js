@@ -1,7 +1,8 @@
 const DB_NAME = 'devconnect-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3; // Versión 3: almacén 'perfil'
 const STORE_NAME = 'posts';
 const SYNC_STORE_NAME = 'sync-posts'; 
+const PROFILE_STORE = 'perfil';
 
 const dbPromise = idb.openDB(DB_NAME, DB_VERSION, {
     upgrade(db, oldVersion) {
@@ -13,6 +14,11 @@ const dbPromise = idb.openDB(DB_NAME, DB_VERSION, {
         if (!db.objectStoreNames.contains(SYNC_STORE_NAME)) {
             db.createObjectStore(SYNC_STORE_NAME, { keyPath: 'id' });
             console.log('[IndexedDB] Almacén de sincronización "sync-posts" creado.');
+        }
+        // Versión 3: Almacén para el perfil del usuario local
+        if (!db.objectStoreNames.contains(PROFILE_STORE)) {
+            db.createObjectStore(PROFILE_STORE, { keyPath: 'id' });
+            console.log('[IndexedDB] Almacén "perfil" creado.');
         }
     }
 });
@@ -92,4 +98,18 @@ async function limpiarPostsLocales() {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     await tx.objectStore(STORE_NAME).clear();
     await tx.done;
+}
+
+// ─── PERFIL DEL USUARIO ('perfil') ───
+async function guardarPerfilLocal(datosPerfil) {
+    const db = await dbPromise;
+    const tx = db.transaction(PROFILE_STORE, 'readwrite');
+    await tx.objectStore(PROFILE_STORE).put(datosPerfil);
+    await tx.done;
+    console.log('[DB] Perfil guardado localmente en IndexedDB.');
+}
+
+async function obtenerPerfilLocal() {
+    const db = await dbPromise;
+    return await db.get(PROFILE_STORE, 'usuario_activo');
 }

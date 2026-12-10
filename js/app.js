@@ -27,11 +27,13 @@ document.addEventListener('DOMContentLoaded', () => {
         if (button) borrarPostHandler(JSON.parse(button.dataset.deletePost));
     });
 
-    // Botón de sincronización manual del header
-    document.getElementById('btn-sync')?.addEventListener('click', sincronizarAhora);
-
     // Modal de nueva publicación
     inicializarModal();
+
+    // Módulos de interacción
+    inicializarBotonRecargar();   // Módulo 1: Recargar / Sincronizar
+    inicializarBuscador();        // Módulo 2: Búsqueda reactiva
+    inicializarPerfil();          // Módulo 3: Perfil (IndexedDB + Firestore)
 
     if ('serviceWorker' in navigator) {
         navigator.serviceWorker.register('/sw.js')
@@ -169,7 +171,7 @@ async function guardarPostEnFirebase(post) {
 async function registrarBackgroundSync() {
     if (tieneBackgroundSync()) {
         try {
-            const registration = await navigator.serviceWorker.ready;
+            const registration = await serviceWorkerListo();
             await registration.sync.register(TAG_SYNC);
             console.log('[App] Background Sync registrado:', TAG_SYNC);
         } catch (error) {
@@ -187,7 +189,7 @@ async function registrarBackgroundSync() {
 async function cargarDesdeIndexedDB() {
     try {
         const postsLocales = await obtenerPosts();
-        renderizarFeed(ordenarPosts(postsLocales));
+        mostrarPosts(ordenarPosts(postsLocales));
     } catch (error) {
         console.error('No se pudieron cargar las publicaciones locales:', error);
     }
@@ -225,7 +227,7 @@ function activarEscuchaEnTiempoReal() {
             // Actualizamos el almacenamiento local con los datos frescos de la nube
             await reemplazarPostsLocales([...postsRemotos, ...pendientesSinSubir]);
 
-            renderizarFeed(ordenarPosts([...postsRemotos, ...pendientesSinSubir]));
+            mostrarPosts(ordenarPosts([...postsRemotos, ...pendientesSinSubir]));
         }, error => {
             console.warn('[Firestore] Error en snapshot listener:', error);
         });
@@ -247,7 +249,7 @@ function ordenarPosts(posts) {
     return [...posts].sort((a, b) => ordenDe(b) - ordenDe(a)); // más recientes primero
 }
 
-function renderizarFeed(posts) {
+function renderizarFeed(posts, mensajeVacio) {
     const feed = document.getElementById('feed');
     if (!feed) return;
 
@@ -255,7 +257,7 @@ function renderizarFeed(posts) {
     if (posts.length === 0) {
         const vacio = document.createElement('p');
         vacio.className = 'text-center text-gray-500 py-8';
-        vacio.textContent = 'Aún no hay publicaciones. ¡Toca el botón + para escribir la primera!';
+        vacio.textContent = mensajeVacio || 'Aún no hay publicaciones. ¡Toca el botón + para escribir la primera!';
         feed.append(vacio);
         return;
     }
@@ -319,6 +321,16 @@ function firestoreDisponible() {
     return typeof dbFirestore !== 'undefined' && dbFirestore !== null;
 }
 
+// navigator.serviceWorker.ready nunca se resuelve si el SW aún no está activo:
+// le ponemos un límite para que la interfaz no se quede esperando
+function serviceWorkerListo(ms = 3000) {
+    return Promise.race([
+        navigator.serviceWorker.ready,
+        new Promise((_, reject) =>
+            setTimeout(() => reject(new Error('El Service Worker aún no está activo')), ms))
+    ]);
+}
+
 function tieneBackgroundSync() {
     return 'serviceWorker' in navigator && 'SyncManager' in window;
 }
@@ -347,25 +359,6 @@ async function sincronizarPostsPendientes() {
     }
 }
 
-// Botón 🔄 del header: fuerza la sincronización de la cola
-async function sincronizarAhora() {
-    if (!navigator.onLine) {
-        console.log('[App] Sin conexión: los posts se enviarán al volver la red.');
-        return;
-    }
-    if (tieneBackgroundSync()) {
-        try {
-            const registration = await navigator.serviceWorker.ready;
-            await registration.sync.register(TAG_SYNC);
-            console.log('[App] Sincronización manual solicitada:', TAG_SYNC);
-            return;
-        } catch (error) {
-            console.warn('[App] No se pudo registrar el sync manual:', error);
-        }
-    }
-    await sincronizarPostsPendientes();
-}
-
 function actualizarEstadoConexion() {
     const estado = document.getElementById('estado-conexion');
     if (!estado) return;
@@ -386,4 +379,254 @@ async function borrarPostHandler(id) {
     } catch (error) {
         console.error('No se pudo eliminar la publicación:', error);
     }
+}
+
+// =========================================================================
+// MÓDULO 1: LÓGICA DEL BOTÓN RECARGAR / SINCRONIZAR
+// =========================================================================
+function inicializarBotonRecargar() {
+    const btnRecargar = document.getElementById('btn-recargar');
+    const iconoRecargar = document.getElementById('icono-recargar');
+
+    if (!btnRecargar) return;
+
+    btnRecargar.addEventListener('click', async () => {
+        console.log('[UI] Botón Recargar presionado.');
+
+        // 1. Efecto visual: la clase fa-spin de FontAwesome hace girar el ícono
+        iconoRecargar?.classList.add('fa-spin');
+        btnRecargar.disabled = true;
+
+        try {
+            // 2. Si hay red, pedimos al Service Worker que vacíe la cola sync-posts
+            if (navigator.onLine) {
+                if (tieneBackgroundSync()) {
+                    const swReg = await serviceWorkerListo();
+                    await swReg.sync.register(TAG_SYNC);
+                    console.log('[UI] Sincronización en segundo plano solicitada.');
+                } else {
+                    await sincronizarPostsPendientes();
+                }
+            } else {
+                console.log('[UI] Sin conexión: los posts pendientes se enviarán al volver la red.');
+            }
+
+            // 3. Volvemos a leer desde IndexedDB para refrescar la vista local
+            await cargarDesdeIndexedDB();
+            console.log('[UI] Feed recargado con éxito.');
+        } catch (error) {
+            console.warn('[UI] Error durante la recarga/sincronización:', error);
+        } finally {
+            // 4. Detenemos la animación tras 800 ms para que se alcance a percibir
+            setTimeout(() => {
+                iconoRecargar?.classList.remove('fa-spin');
+                btnRecargar.disabled = false;
+            }, 800);
+        }
+    });
+}
+
+// =========================================================================
+// MÓDULO 2: LÓGICA DE BÚSQUEDA Y FILTRADO EN EL CLIENTE
+// =========================================================================
+
+// Variable en memoria que almacena la lista completa actual de posts
+let postsCache = [];
+
+// Guarda la lista completa en memoria y la pinta respetando la búsqueda activa
+function mostrarPosts(posts) {
+    postsCache = posts;
+    aplicarFiltroBusqueda();
+}
+
+function aplicarFiltroBusqueda() {
+    const inputBusqueda = document.getElementById('input-busqueda');
+    const termino = (inputBusqueda?.value || '').toLowerCase().trim();
+
+    // Si el término está vacío, pintamos todo
+    if (!termino) {
+        renderizarFeed(postsCache);
+        return;
+    }
+
+    // Filtramos sobre el arreglo en memoria (sin tocar la red)
+    const filtrados = postsCache.filter(post => {
+        const autor = (post.autor || '').toLowerCase();
+        const contenido = (post.contenido || '').toLowerCase();
+        return autor.includes(termino) || contenido.includes(termino);
+    });
+
+    // Renderizamos únicamente las coincidencias
+    renderizarFeed(filtrados, `No hay publicaciones que coincidan con "${inputBusqueda.value.trim()}".`);
+}
+
+function inicializarBuscador() {
+    const navBuscar = document.getElementById('nav-buscar');
+    const barraBusqueda = document.getElementById('barra-busqueda');
+    const inputBusqueda = document.getElementById('input-busqueda');
+    const btnLimpiar = document.getElementById('btn-limpiar-busqueda');
+
+    if (!navBuscar || !barraBusqueda || !inputBusqueda) return;
+
+    // 1. Mostrar/Ocultar la barra de búsqueda al tocar la lupa
+    navBuscar.addEventListener('click', () => {
+        barraBusqueda.classList.toggle('hidden');
+        navBuscar.classList.toggle('text-blue-600', !barraBusqueda.classList.contains('hidden'));
+
+        if (!barraBusqueda.classList.contains('hidden')) {
+            inputBusqueda.focus();
+        } else {
+            // Si la ocultamos, restauramos el feed completo
+            inputBusqueda.value = '';
+            btnLimpiar?.classList.add('hidden');
+            renderizarFeed(postsCache);
+        }
+    });
+
+    // 2. Filtrado reactivo mientras el usuario escribe (evento input)
+    inputBusqueda.addEventListener('input', () => {
+        // Control del botón 'X' para limpiar
+        btnLimpiar?.classList.toggle('hidden', inputBusqueda.value.trim().length === 0);
+        aplicarFiltroBusqueda();
+    });
+
+    // 3. Limpiar campo con el botón 'X'
+    btnLimpiar?.addEventListener('click', () => {
+        inputBusqueda.value = '';
+        btnLimpiar.classList.add('hidden');
+        inputBusqueda.focus();
+        renderizarFeed(postsCache);
+    });
+}
+
+// =========================================================================
+// MÓDULO 3: LÓGICA DEL PERFIL CON PERSISTENCIA DUAL (LOCAL + FIRESTORE)
+// =========================================================================
+function inicializarPerfil() {
+    const navPerfil = document.getElementById('nav-perfil');
+    const modalPerfil = document.getElementById('modal-perfil');
+    const btnCerrarPerfil = document.getElementById('btn-cerrar-perfil');
+    const formPerfil = document.getElementById('form-perfil');
+    const inputNombre = document.getElementById('perfil-nombre');
+    const inputRol = document.getElementById('perfil-rol');
+    const inputBio = document.getElementById('perfil-bio');
+    const btnGuardar = document.getElementById('btn-guardar-perfil');
+
+    if (!navPerfil || !modalPerfil || !formPerfil) return;
+
+    // Al arrancar: si ya hay perfil guardado, lo usamos como autor de las publicaciones
+    obtenerPerfilLocal()
+        .then(perfil => {
+            if (perfil?.nombre) {
+                actualizarAvatarVisual(perfil.nombre);
+                const inputAutor = document.getElementById('input-autor');
+                if (inputAutor) inputAutor.value = perfil.nombre;
+            }
+        })
+        .catch(error => console.warn('[DB] No se pudo leer el perfil local:', error));
+
+    // 1. Abrir Modal y cargar datos previos (Offline-First)
+    navPerfil.addEventListener('click', async () => {
+        modalPerfil.classList.remove('hidden');
+
+        // Consultamos primero IndexedDB para carga inmediata
+        try {
+            const perfilGuardado = await obtenerPerfilLocal();
+            if (perfilGuardado) {
+                inputNombre.value = perfilGuardado.nombre || '';
+                inputRol.value = perfilGuardado.rol || '';
+                inputBio.value = perfilGuardado.bio || '';
+                actualizarAvatarVisual(perfilGuardado.nombre);
+            }
+        } catch (error) {
+            console.warn('[DB] No se pudo leer el perfil local:', error);
+        }
+        inputNombre.focus();
+    });
+
+    // 2. Cerrar Modal (botón X, clic fuera o tecla Escape)
+    const cerrarPerfil = () => modalPerfil.classList.add('hidden');
+    btnCerrarPerfil?.addEventListener('click', cerrarPerfil);
+    modalPerfil.addEventListener('click', (e) => {
+        if (e.target === modalPerfil) cerrarPerfil();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !modalPerfil.classList.contains('hidden')) cerrarPerfil();
+    });
+
+    // El avatar se actualiza mientras se escribe el nombre
+    inputNombre.addEventListener('input', () => actualizarAvatarVisual(inputNombre.value));
+
+    // 3. Guardar Perfil con estrategia dual
+    formPerfil.addEventListener('submit', async (e) => {
+        e.preventDefault();
+
+        const nombre = inputNombre.value.trim();
+        const rol = inputRol.value.trim();
+        const bio = inputBio.value.trim();
+        if (!nombre) return;
+
+        btnGuardar.disabled = true;
+        btnGuardar.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-2"></i> Guardando...';
+
+        const datosPerfil = {
+            id: 'usuario_activo',
+            nombre: nombre,
+            rol: rol,
+            bio: bio,
+            actualizado: new Date().toISOString()
+        };
+
+        try {
+            // PASO 1: Guardamos en IndexedDB (persistencia garantizada offline)
+            await guardarPerfilLocal(datosPerfil);
+            actualizarAvatarVisual(nombre);
+
+            // Actualizamos automáticamente el campo de autor en el modal de nueva publicación
+            const inputAutor = document.getElementById('input-autor');
+            if (inputAutor) inputAutor.value = nombre;
+            try { localStorage.setItem('devconnect-autor', nombre); } catch (_) { /* sin localStorage */ }
+
+            // PASO 2: Intentamos sincronizar en Cloud Firestore si hay conexión
+            let mensaje = '¡Perfil actualizado con éxito!';
+            if (navigator.onLine && firestoreDisponible()) {
+                try {
+                    // Colección 'perfiles' con un ID fijo por dispositivo
+                    const envio = dbFirestore.collection('perfiles').doc('usuario_activo').set({
+                        nombre: nombre,
+                        rol: rol,
+                        bio: bio,
+                        fechaActualizacion: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                    const timeoutRed = new Promise((_, reject) =>
+                        setTimeout(() => reject(new Error('Timeout de red')), TIMEOUT_RED_MS)
+                    );
+                    await Promise.race([envio, timeoutRed]);
+                    console.log('[Firestore] Perfil sincronizado exitosamente en la nube.');
+                } catch (err) {
+                    console.warn('[Firestore] Error al sincronizar perfil en la nube:', err);
+                    mensaje = 'Perfil guardado en este dispositivo. Se subirá a la nube cuando haya conexión.';
+                }
+            } else {
+                console.log('[App] Perfil guardado solo en local (modo offline).');
+                mensaje = 'Perfil guardado en este dispositivo (sin conexión).';
+            }
+
+            cerrarPerfil();
+            alert(mensaje);
+        } catch (error) {
+            console.error('[App] No se pudo guardar el perfil:', error);
+            alert('No se pudo guardar el perfil. Intenta de nuevo.');
+        } finally {
+            btnGuardar.disabled = false;
+            btnGuardar.innerHTML = '<i class="fa-solid fa-floppy-disk mr-2"></i> Guardar Perfil';
+        }
+    });
+}
+
+// Función auxiliar para actualizar la inicial del avatar
+function actualizarAvatarVisual(nombre) {
+    const avatar = document.getElementById('avatar-perfil');
+    const limpio = (nombre || '').trim();
+    if (avatar) avatar.textContent = limpio ? limpio.charAt(0).toUpperCase() : 'U';
 }
